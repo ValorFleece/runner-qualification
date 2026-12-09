@@ -1,0 +1,54 @@
+name: Neutral runner qualification
+"on":
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: neutral-qualification
+  cancel-in-progress: false
+jobs:
+  neutral:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Bounded synthetic observations
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          fail() { printf 'STOP: %s\n' "$1"; exit 1; }
+          [[ ${GITHUB_EVENT_NAME:-} == workflow_dispatch ]] || fail trigger
+          [[ ${GITHUB_RUN_ATTEMPT:-} == 1 ]] || fail retry
+          [[ ${GITHUB_REF:-} == refs/heads/main ]] || fail ref
+          [[ -n ${GITHUB_REPOSITORY_OWNER:-} && ${GITHUB_ACTOR:-} == "$GITHUB_REPOSITORY_OWNER" && ${GITHUB_TRIGGERING_ACTOR:-} == "$GITHUB_REPOSITORY_OWNER" ]] || fail actor
+          [[ ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux && ${RUNNER_ARCH:-} == X64 ]] || fail runner
+          [[ -n ${GITHUB_WORKSPACE:-} && -d $GITHUB_WORKSPACE && ! -L $GITHUB_WORKSPACE ]] || fail workspace
+          # Check for an empty workspace, without logging any filenames.
+          shopt -s nullglob dotglob
+          entries=("$GITHUB_WORKSPACE"/*)
+          [[ ${#entries[@]} == 0 ]] || fail nonempty-workspace
+          unset entries
+          # Presence-only checks for a fixed set of credential indicators.
+          # No values, environment dump, credential-file reads, or remote probes.
+          for key in GITHUB_TOKEN GH_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL SSH_AUTH_SOCK AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN GOOGLE_APPLICATION_CREDENTIALS AZURE_CLIENT_SECRET NPM_TOKEN NODE_AUTH_TOKEN; do
+            [[ ! -v $key ]] || fail credential-indicator-present
+          done
+          printf 'PASS: manual first attempt; expected actor, ref and runner labels; empty workspace; selected indicators absent\n'
+          [[ -n ${RUNNER_TEMP:-} && -d $RUNNER_TEMP && ! -L $RUNNER_TEMP ]] || fail scratch-root
+          scratch=$(/usr/bin/mktemp -d -- "$RUNNER_TEMP/neutral.XXXXXXXX") || fail scratch-create
+          cleanup() { /bin/rm -f -- "$scratch/input" "$scratch/output" && /bin/rmdir -- "$scratch"; }
+          trap 'cleanup || printf "STOP: cleanup failed\n" >&2' EXIT
+          printf 'neutral-fixture-v1\n' > "$scratch/input"
+          (
+            ulimit -c 0 -f 64 -n 64 -t 5 -v 262144
+            /usr/bin/env -i PATH=/usr/bin:/bin HOME="$scratch" LC_ALL=C /usr/bin/timeout --kill-after=1s 3s /bin/cat -- "$scratch/input" > "$scratch/output"
+          ) || fail bounded-child
+          /usr/bin/cmp -s -- "$scratch/input" "$scratch/output" || fail output-mismatch
+          rc=0
+          /usr/bin/env -i PATH=/usr/bin:/bin HOME="$scratch" LC_ALL=C /usr/bin/timeout --kill-after=1s 1s /bin/sleep 3 || rc=$?
+          [[ $rc == 124 ]] || fail timeout-observation
+          cleanup || fail cleanup
+          trap - EXIT
+          [[ ! -e $scratch ]] || fail cleanup-observation
+          printf 'PASS: synthetic fixture parity, timeout return and scratch cleanup\n'
+          printf 'OBSERVATION ONLY: resolver, network, full isolation and financial admission remain unverified\n'
